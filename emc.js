@@ -7,38 +7,44 @@
  * How the number is worked out
  * ----------------------------
  * 1. For each calendar month we take the location's average outdoor temperature
- *    and dew point (10 years of data, adjusted to the town's elevation).
+ *    and dew point (NASA POWER, 2001-2020), corrected from the climate grid's
+ *    height to the town's real elevation.
  * 2. We estimate the conditions INSIDE a home there: heated to 21 °C when it is
- *    cold out, cooled to 24 °C when it is hot, with the outdoor moisture plus the
- *    extra moisture people add indoors (cooking, showers, breathing).
+ *    cold out, air conditioned to 24 °C when it is warm, with the outdoor moisture
+ *    plus the extra moisture people add indoors (cooking, showers, breathing).
  * 3. From indoor temperature and humidity we get the wood's equilibrium moisture
- *    content (EMC) for that month, using the Hailwood-Horrobin equation from the
+ *    content (EMC) for each month, using the Hailwood-Horrobin equation from the
  *    USDA Forest Products Laboratory Wood Handbook.
- * 4. The 12 monthly values are averaged. That average is compared with the same
- *    calculation for our reference location (Victoria, Vancouver Island), whose
- *    range we know from experience is 10-13 %. The difference shifts the range.
+ * 4. Furniture fails (cracks, splits, opens joints) when it dries out, so we take
+ *    the average of the 3 driest months: the "dry-season" value.
+ * 5. That value is placed against our reference places, whose ranges we know
+ *    from experience. A reference place gets exactly its range; a place whose
+ *    dry season falls between two references gets a range in between.
  */
 (function (root) {
   'use strict';
 
   // ---- Settings you can tune -------------------------------------------------
   var SETTINGS = {
-    // The range we know works, and the place it works for.
-    reference: {
-      label: 'Vancouver Island (Victoria, BC)',
-      latitude: 48.4359,
-      longitude: -123.35155,
-      elevation: 18,
-      low: 10,
-      high: 13
-    },
+    // Places whose range we know works. Add more to sharpen the results.
+    references: [
+      { label: 'Vancouver Island (Victoria, BC)', latitude: 48.436, longitude: -123.352, elevation: 18, low: 10, high: 13 },
+      { label: 'Edmonton, AB', latitude: 53.551, longitude: -113.469, elevation: 668, low: 4, high: 7 },
+      { label: 'Hawaii (Honolulu)', latitude: 21.307, longitude: -157.858, elevation: 18, low: 10, high: 13 },
+      { label: 'New Mexico (Santa Fe)', latitude: 35.687, longitude: -105.938, elevation: 2134, low: 4, high: 7 }
+    ],
     bandWidth: 3,          // width of the range given to sales staff, in % points
+    minLow: 3,             // never recommend below this
     heatTo: 21,            // °C, homes are heated to at least this
-    coolTo: 24,            // °C, homes are air conditioned to at most this
-    acMaxRH: 0.55,         // air conditioning keeps indoor humidity below this
+    coolTo: 24,            // °C, air conditioning holds homes at this...
+    acAbove: 20,           // ...in months averaging warmer than this outdoors
+    acMaxRH: 0.50,         // air conditioning keeps indoor humidity at or below this
     // Moisture added indoors, in hPa of vapour pressure, when it is 0 °C or
-    // colder outside. Falls to nothing at 20 °C outside (ISO 13788 dwellings).
-    indoorMoistureHpa: 5.4
+    // colder outside. Falls to nothing at 20 °C outside.
+    indoorMoistureHpa: 3,
+    dryMonths: 3,          // how many of the driest months to average
+    lapseRate: 6.5,        // °C per km: temperature drop with height
+    dewLapseRate: 2.0      // °C per km: dew point drop with height
   };
 
   // ---- Physics ---------------------------------------------------------------
@@ -68,12 +74,25 @@
   function indoorConditions(outTempC, outDewPointC, s) {
     s = s || SETTINGS;
     var vapour = satVapourPressure(outDewPointC);
-    var inTemp = Math.min(Math.max(outTempC, s.heatTo), s.coolTo);
+    var cooled = outTempC > s.acAbove;
+    var inTemp = cooled ? s.coolTo : Math.max(outTempC, s.heatTo);
     var share = Math.min(Math.max(1 - outTempC / 20, 0), 1);
     vapour += s.indoorMoistureHpa * share;
     var rh = vapour / satVapourPressure(inTemp);
-    if (outTempC > s.coolTo) rh = Math.min(rh, s.acMaxRH);
-    return { tempC: inTemp, rh: Math.min(rh, 0.95) };
+    if (cooled) rh = Math.min(rh, s.acMaxRH);
+    return { tempC: inTemp, rh: Math.min(rh, 0.95), cooled: cooled };
+  }
+
+  // Correct grid-cell climate to the town's elevation.
+  // grid: 12 x { tempC, dewPointC } at gridElevation (m).
+  function adjustForElevation(grid, gridElevation, townElevation, s) {
+    s = s || SETTINGS;
+    if (townElevation == null || gridElevation == null) return grid;
+    var dz = (townElevation - gridElevation) / 1000;
+    return grid.map(function (m) {
+      var t = m.tempC - s.lapseRate * dz;
+      return { tempC: t, dewPointC: Math.min(m.dewPointC - s.dewLapseRate * dz, t) };
+    });
   }
 
   // monthly: array of 12 { tempC, dewPointC } outdoor averages.
@@ -88,56 +107,58 @@
         outEMC: emc(m.tempC, outRH),
         inTempC: inside.tempC,
         inRH: inside.rh,
+        cooled: inside.cooled,
         inEMC: emc(inside.tempC, inside.rh)
       };
     });
-    var inside = months.map(function (m) { return m.inEMC; });
+    var order = months.map(function (m, i) { return i; })
+      .sort(function (a, b) { return months[a].inEMC - months[b].inEMC; });
+    var driest = order.slice(0, s.dryMonths);
     return {
       months: months,
-      meanEMC: avg(inside),
-      minEMC: Math.min.apply(null, inside),
-      maxEMC: Math.max.apply(null, inside)
+      driestMonths: driest.slice().sort(function (a, b) { return a - b; }),
+      drySeasonEMC: avg(driest.map(function (i) { return months[i].inEMC; })),
+      minEMC: months[order[0]].inEMC,
+      maxEMC: months[order[order.length - 1]].inEMC
     };
   }
 
-  // Turn a location's model into the range given to sales staff, shifted from
-  // the reference location's known-good range.
-  function recommend(model, referenceModel, s) {
-    s = s || SETTINGS;
-    var refCentre = (s.reference.low + s.reference.high) / 2;
-    var shift = refCentre - referenceModel.meanEMC;
-    var centre = model.meanEMC + shift;
-    var low = Math.max(Math.round(centre - s.bandWidth / 2), 3);
-    return {
-      low: low,
-      high: low + s.bandWidth,
-      centre: centre,
-      seasonalLow: model.minEMC + shift,
-      seasonalHigh: model.maxEMC + shift
-    };
-  }
-
-  // Average daily rows into 12 calendar months.
-  // dates: ['2015-01-01', ...]; temps and dews: daily °C (nulls allowed).
-  function monthlyAverages(dates, temps, dews) {
-    var sums = [];
-    for (var i = 0; i < 12; i++) sums.push({ t: 0, v: 0, n: 0 });
-    for (var d = 0; d < dates.length; d++) {
-      if (temps[d] == null || dews[d] == null) continue;
-      var m = parseInt(dates[d].slice(5, 7), 10) - 1;
-      sums[m].t += temps[d];
-      sums[m].v += satVapourPressure(dews[d]); // average vapour pressure, not dew point
-      sums[m].n += 1;
+  // Map a dry-season value onto the reference places' ranges.
+  // refs: [{ value: drySeasonEMC, low, high, label }]
+  function calibrate(value, refs) {
+    var pts = refs.map(function (r) { return { x: r.value, y: (r.low + r.high) / 2 }; })
+      .sort(function (a, b) { return a.x - b.x; });
+    var first = pts[0], last = pts[pts.length - 1];
+    // Beyond the references: follow the climate one-for-one.
+    if (value <= first.x) return first.y + (value - first.x);
+    if (value >= last.x) return last.y + (value - last.x);
+    for (var i = 1; i < pts.length; i++) {
+      if (value <= pts[i].x) {
+        var a = pts[i - 1], b = pts[i];
+        if (b.x === a.x) return (a.y + b.y) / 2;
+        return a.y + (b.y - a.y) * (value - a.x) / (b.x - a.x);
+      }
     }
-    return sums.map(function (s) {
-      if (!s.n) throw new Error('Not enough climate data for this location.');
-      return { tempC: s.t / s.n, dewPointC: dewPointFromVapour(s.v / s.n) };
-    });
+    return last.y;
   }
 
-  function dewPointFromVapour(hPa) {
-    var g = Math.log(hPa / 6.112);
-    return (243.12 * g) / (17.62 - g);
+  function recommend(model, refs, s) {
+    s = s || SETTINGS;
+    var centre = calibrate(model.drySeasonEMC, refs);
+    var low = Math.max(Math.round(centre - s.bandWidth / 2), s.minLow);
+    return { low: low, high: low + s.bandWidth, centre: centre };
+  }
+
+  // NASA POWER climatology JSON -> 12 x { tempC, dewPointC } and grid elevation.
+  var MONTH_KEYS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  function fromNasaPower(json) {
+    var p = json.properties.parameter;
+    var monthly = MONTH_KEYS.map(function (k) {
+      var t = p.T2M[k], d = p.T2MDEW[k];
+      if (t == null || d == null || t <= -998 || d <= -998) throw new Error('No climate data for this location.');
+      return { tempC: t, dewPointC: d };
+    });
+    return { monthly: monthly, gridElevation: json.geometry.coordinates[2] };
   }
 
   function avg(a) {
@@ -149,9 +170,11 @@
     satVapourPressure: satVapourPressure,
     emc: emc,
     indoorConditions: indoorConditions,
+    adjustForElevation: adjustForElevation,
     modelLocation: modelLocation,
+    calibrate: calibrate,
     recommend: recommend,
-    monthlyAverages: monthlyAverages
+    fromNasaPower: fromNasaPower
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.EMC = api;

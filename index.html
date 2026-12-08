@@ -38,6 +38,7 @@
   table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: .9rem; }
   th, td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; }
   th:first-child, td:first-child { text-align: left; }
+  tr.dry td { background: #fbf1e6; }
   .note { color: var(--muted); font-size: .85rem; margin-top: 24px; }
 </style>
 </head>
@@ -52,9 +53,10 @@
     <div><label for="region">State / Province</label>
       <input id="region" placeholder="BC"></div>
     <div><label for="city">Town or city</label>
-      <input id="city" placeholder="Nanaimo" required></div>
+      <input id="city" list="towns" placeholder="Nanaimo" required></div>
     <button id="go" type="submit">Get range</button>
   </form>
+  <datalist id="towns"></datalist>
   <datalist id="countries">
     <option>Canada</option><option>United States</option><option>Mexico</option>
     <option>United Kingdom</option><option>Australia</option><option>New Zealand</option>
@@ -65,34 +67,34 @@
   <div id="out"></div>
 
   <p class="note">
-    Worked out from 10 years of local temperature and humidity (adjusted for the town's elevation),
+    Worked out from 20 years of local temperature and humidity (corrected to the town's elevation),
     converted to the conditions inside a heated or air-conditioned home, then to wood moisture content
-    using the USDA Wood Handbook equation. Calibrated so Vancouver Island gives 10–13 %.
-    Climate data: <a href="https://open-meteo.com/">Open-Meteo</a> (ERA5).
+    using the USDA Wood Handbook equation. The range is set by the driest 3 months, when furniture cracks,
+    and calibrated to our proven ranges: Vancouver Island 10–13 %, Hawaii 10–13 %, Edmonton 4–7 %, New Mexico 4–7 %.<br>
+    Climate data: <a href="https://power.larc.nasa.gov/">NASA POWER</a> (public domain).
+    Town list: <a href="https://www.geonames.org/">GeoNames</a> (CC BY 4.0).
   </p>
 </main>
 
 <script src="emc.js"></script>
+<script src="places.js"></script>
 <script>
 (function () {
   'use strict';
-  var YEARS = { start: '2015-01-01', end: '2024-12-31' };
   var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var CACHE_VERSION = 'emc-v2';
 
   var COUNTRY_ALIASES = {
-    'us': 'US', 'usa': 'US', 'u.s.': 'US', 'u.s.a.': 'US', 'america': 'US', 'united states': 'US',
-    'united states of america': 'US', 'ca': 'CA', 'can': 'CA', 'canada': 'CA', 'mexico': 'MX', 'mx': 'MX',
-    'uk': 'GB', 'u.k.': 'GB', 'england': 'GB', 'scotland': 'GB', 'wales': 'GB', 'great britain': 'GB',
-    'united kingdom': 'GB', 'australia': 'AU', 'au': 'AU', 'new zealand': 'NZ', 'nz': 'NZ',
-    'germany': 'DE', 'france': 'FR', 'japan': 'JP', 'ireland': 'IE'
+    'us': 'US', 'usa': 'US', 'america': 'US', 'united states': 'US', 'united states of america': 'US',
+    'ca': 'CA', 'can': 'CA', 'canada': 'CA', 'mexico': 'MX', 'mx': 'MX',
+    'uk': 'GB', 'england': 'GB', 'scotland': 'GB', 'wales': 'GB', 'great britain': 'GB',
+    'britain': 'GB', 'united kingdom': 'GB', 'nz': 'NZ', 'au': 'AU'
   };
   var REGION_CODES = {
-    // Canada
     AB: 'Alberta', BC: 'British Columbia', MB: 'Manitoba', NB: 'New Brunswick',
     NL: 'Newfoundland and Labrador', NS: 'Nova Scotia', NT: 'Northwest Territories', NU: 'Nunavut',
     ON: 'Ontario', PE: 'Prince Edward Island', PEI: 'Prince Edward Island', QC: 'Quebec', PQ: 'Quebec',
-    SK: 'Saskatchewan', YT: 'Yukon',
-    // United States
+    SK: 'Saskatchewan', YT: 'Yukon', YK: 'Yukon',
     AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado',
     CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia',
     HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky',
@@ -105,9 +107,12 @@
   };
 
   var $ = function (id) { return document.getElementById(id); };
-  var norm = function (s) {
-    return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\./g, '').trim();
-  };
+  function norm(s) {
+    return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+      .replace(/[.'’]/g, '').replace(/-/g, ' ')
+      .replace(/\bsaint\b/g, 'st').replace(/\bsainte\b/g, 'ste').replace(/\bmount\b/g, 'mt')
+      .replace(/\s+/g, ' ').trim();
+  }
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -115,86 +120,101 @@
   }
   function setStatus(msg, isError) { $('status').textContent = msg || ''; $('status').className = isError ? 'error' : ''; }
 
-  async function getJSON(url) {
-    var res = await fetch(url);
-    var data = await res.json().catch(function () { return {}; });
-    if (!res.ok || data.error) {
-      var reason = data.reason || ('HTTP ' + res.status);
-      if (/limit/i.test(reason)) throw new Error('The climate data service is busy (daily limit reached). Try again later.');
-      throw new Error(reason);
-    }
+  // ---- The built-in town list ------------------------------------------------
+  var D = window.PLACE_DATA;
+  var PLACES = D.places.split('\n').map(function (line) {
+    var f = line.split('|'), cc = f[1].split('.')[0];
+    return {
+      name: f[0], key: norm(f[0]), cc: cc,
+      country: D.countries[cc] || cc,
+      region: D.regions[f[1]] || '',
+      latitude: +f[2], longitude: +f[3],
+      elevation: f[4] === '' ? null : +f[4],
+      population: +f[5]
+    };
+  });
+  // Country names in the picker.
+  $('countries').innerHTML = Object.keys(D.countries).map(function (c) { return D.countries[c]; })
+    .sort().map(function (n) { return '<option>' + esc(n) + '</option>'; }).join('');
+
+  function countryCode(input) {
+    var n = norm(input);
+    if (!n) return null;
+    if (COUNTRY_ALIASES[n]) return COUNTRY_ALIASES[n];
+    for (var c in D.countries) if (norm(D.countries[c]) === n) return c;
+    for (c in D.countries) if (norm(D.countries[c]).indexOf(n) === 0) return c;
+    if (n.length === 2 && D.countries[n.toUpperCase()]) return n.toUpperCase();
+    return undefined; // typed something we don't know
+  }
+  function regionMatches(place, input) {
+    var n = norm(input);
+    if (!n) return true;
+    var full = REGION_CODES[input.trim().toUpperCase().replace(/\./g, '')];
+    var r = norm(place.region);
+    return (full && r === norm(full)) || r.indexOf(n) === 0;
+  }
+  function candidates(country, region, city, prefix) {
+    var cc = countryCode(country), key = norm(city);
+    if (!key) return [];
+    return PLACES.filter(function (p) {
+      if (cc && p.cc !== cc) return false;
+      if (cc === undefined && norm(p.country).indexOf(norm(country)) !== 0) return false;
+      if (!(prefix ? p.key.indexOf(key) === 0 : p.key === key)) return false;
+      return regionMatches(p, region);
+    }); // PLACES is already biggest-first
+  }
+  function placeLabel(p) { return [p.name, p.region, p.country].filter(Boolean).join(', '); }
+
+  // Town suggestions while typing.
+  var suggestTimer;
+  $('city').addEventListener('input', function () {
+    clearTimeout(suggestTimer);
+    suggestTimer = setTimeout(function () {
+      var list = $('city').value.trim().length < 2 ? [] :
+        candidates($('country').value, $('region').value, $('city').value, true).slice(0, 12);
+      $('towns').innerHTML = list.map(function (p) { return '<option value="' + esc(p.name) + '">' + esc(placeLabel(p)) + '</option>'; }).join('');
+    }, 150);
+  });
+
+  // ---- Climate data (NASA POWER) -------------------------------------------
+  async function climate(lat, lon) {
+    var key = CACHE_VERSION + ':' + lat.toFixed(3) + ',' + lon.toFixed(3);
+    try { var hit = localStorage.getItem(key); if (hit) return JSON.parse(hit); } catch (e) { /* no storage */ }
+    var url = 'https://power.larc.nasa.gov/api/temporal/climatology/point?parameters=T2M,T2MDEW' +
+      '&community=AG&format=JSON&start=2001&end=2020&latitude=' + lat.toFixed(4) + '&longitude=' + lon.toFixed(4);
+    var res;
+    try { res = await fetch(url); } catch (e) { throw new Error('Could not reach the NASA climate service. Check the internet connection and try again.'); }
+    if (!res.ok) throw new Error('The NASA climate service did not answer (' + res.status + '). Try again in a minute.');
+    var data = EMC.fromNasaPower(await res.json());
+    try { localStorage.setItem(key, JSON.stringify(data)); } catch (e) { /* ignore */ }
     return data;
   }
-
-  // ---- Finding the place ---------------------------------------------------
-  async function findPlaces(country, region, city) {
-    var code = COUNTRY_ALIASES[norm(country)] || (country.trim().length === 2 ? country.trim().toUpperCase() : '');
-    var url = 'https://geocoding-api.open-meteo.com/v1/search?count=50&language=en&format=json&name=' +
-              encodeURIComponent(city.trim()) + (code ? '&countryCode=' + code : '');
-    var data = await getJSON(url);
-    var list = data.results || [];
-    if (!code && country.trim()) {
-      list = list.filter(function (p) { return norm(p.country).indexOf(norm(country)) === 0; });
-    }
-    if (region.trim()) {
-      var want = norm(REGION_CODES[region.trim().toUpperCase()] || region);
-      var matched = list.filter(function (p) {
-        return norm(p.admin1).indexOf(want) === 0 || norm(p.admin2).indexOf(want) === 0;
-      });
-      if (matched.length) list = matched;
-      else if (list.length) list = list.map(function (p) { p._regionMismatch = true; return p; });
-    }
-    // Real towns first, then biggest population.
-    list.sort(function (a, b) {
-      var at = /^PPL/.test(a.feature_code) ? 0 : 1, bt = /^PPL/.test(b.feature_code) ? 0 : 1;
-      return at - bt || (b.population || 0) - (a.population || 0);
-    });
-    return list;
+  async function modelFor(lat, lon, elevation) {
+    var c = await climate(lat, lon);
+    return EMC.modelLocation(EMC.adjustForElevation(c.monthly, c.gridElevation, elevation));
   }
-
-  function placeLabel(p) {
-    return [p.name, p.admin2 && p.admin2 !== p.name ? p.admin2 : null, p.admin1, p.country]
-      .filter(Boolean).join(', ');
-  }
-
-  // ---- Climate data -------------------------------------------------------
-  var cache = {};
-  async function climateModel(lat, lon, elevation) {
-    var key = 'emc-v1:' + lat.toFixed(3) + ',' + lon.toFixed(3) + ',' + Math.round(elevation || 0);
-    if (cache[key]) return cache[key];
-    try {
-      var stored = localStorage.getItem(key);
-      if (stored) return (cache[key] = JSON.parse(stored));
-    } catch (e) { /* storage unavailable */ }
-
-    var url = 'https://archive-api.open-meteo.com/v1/archive?latitude=' + lat + '&longitude=' + lon +
-      (elevation != null ? '&elevation=' + elevation : '') +
-      '&start_date=' + YEARS.start + '&end_date=' + YEARS.end +
-      '&daily=temperature_2m_mean,dew_point_2m_mean&timezone=GMT';
-    var d = await getJSON(url);
-    var monthly = EMC.monthlyAverages(d.daily.time, d.daily.temperature_2m_mean, d.daily.dew_point_2m_mean);
-    var result = { monthly: monthly, gridElevation: d.elevation };
-    cache[key] = result;
-    try { localStorage.setItem(key, JSON.stringify(result)); } catch (e) { /* ignore */ }
-    return result;
+  var refsPromise = null;
+  function references() {
+    if (!refsPromise) {
+      refsPromise = Promise.all(EMC.SETTINGS.references.map(function (r) {
+        return modelFor(r.latitude, r.longitude, r.elevation).then(function (m) {
+          return Object.assign({}, r, { value: m.drySeasonEMC });
+        });
+      }));
+      refsPromise.catch(function () { refsPromise = null; });
+    }
+    return refsPromise;
   }
 
   // ---- Showing the result -------------------------------------------------
   async function showPlace(p) {
     $('out').innerHTML = '';
-    setStatus('Getting 10 years of climate data for ' + p.name + '…');
+    setStatus('Getting climate data for ' + p.name + '…');
     $('go').disabled = true;
     try {
-      var ref = EMC.SETTINGS.reference;
-      var both = await Promise.all([
-        climateModel(p.latitude, p.longitude, p.elevation),
-        climateModel(ref.latitude, ref.longitude, ref.elevation)
-      ]);
-      var model = EMC.modelLocation(both[0].monthly);
-      var refModel = EMC.modelLocation(both[1].monthly);
-      var r = EMC.recommend(model, refModel);
+      var both = await Promise.all([modelFor(p.latitude, p.longitude, p.elevation), references()]);
       setStatus('');
-      render(p, model, r);
+      render(p, both[0], EMC.recommend(both[0], both[1]));
     } catch (err) {
       setStatus(err.message || 'Something went wrong. Try again.', true);
     } finally {
@@ -203,23 +223,25 @@
   }
 
   function render(p, model, r) {
+    var dry = model.driestMonths.map(function (i) { return MONTHS[i]; }).join(', ');
     var rows = model.months.map(function (m, i) {
-      return '<tr><td>' + MONTHS[i] + '</td><td>' + m.outTempC.toFixed(1) + '</td><td>' +
-        Math.round(m.outRH * 100) + '</td><td>' + m.outEMC.toFixed(1) + '</td><td>' +
-        Math.round(m.inRH * 100) + '</td><td>' + (m.inEMC + (r.centre - model.meanEMC)).toFixed(1) + '</td></tr>';
+      var isDry = model.driestMonths.indexOf(i) >= 0;
+      return '<tr' + (isDry ? ' class="dry"' : '') + '><td>' + MONTHS[i] + '</td><td>' + m.outTempC.toFixed(1) +
+        '</td><td>' + Math.round(m.outRH * 100) + '</td><td>' + m.outEMC.toFixed(1) + '</td><td>' +
+        Math.round(m.inTempC) + (m.cooled ? ' AC' : '') + '</td><td>' + Math.round(m.inRH * 100) +
+        '</td><td>' + m.inEMC.toFixed(1) + '</td></tr>';
     }).join('');
     $('out').innerHTML =
       '<div class="result">' +
         '<div class="place">' + esc(placeLabel(p)) + '</div>' +
         '<div class="meta">Elevation ' + (p.elevation != null ? Math.round(p.elevation) + ' m' : 'unknown') +
           ' · ' + p.latitude.toFixed(2) + ', ' + p.longitude.toFixed(2) + '</div>' +
-        (p._regionMismatch ? '<div class="meta" style="color:var(--warn)">No match in that state/province — showing the closest name match.</div>' : '') +
         '<div class="big">' + r.low + '–' + r.high + ' % <small>moisture content</small></div>' +
-        '<div class="meta">Through the year, furniture there will sit at about ' +
-          r.seasonalLow.toFixed(1) + '–' + r.seasonalHigh.toFixed(1) + ' %.</div>' +
+        '<div class="meta">Driest months indoors: ' + dry + '.</div>' +
         '<details><summary>Month by month</summary>' +
           '<table><thead><tr><th>Month</th><th>Outdoor °C</th><th>Outdoor RH %</th><th>Outdoor wood EMC %</th>' +
-          '<th>Indoor RH %</th><th>Furniture MC %</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+          '<th>Indoor °C</th><th>Indoor RH %</th><th>Indoor wood EMC %</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+          '<p class="meta">Indoor wood EMC is the raw estimate before calibration. Shaded rows are the driest months, which set the range.</p>' +
         '</details>' +
       '</div>';
   }
@@ -228,7 +250,7 @@
     setStatus('More than one place matches. Pick one:');
     var box = document.createElement('div');
     box.className = 'result choices';
-    list.slice(0, 8).forEach(function (p) {
+    list.slice(0, 10).forEach(function (p) {
       var b = document.createElement('button');
       b.type = 'button';
       b.textContent = placeLabel(p) + (p.elevation != null ? '  (' + Math.round(p.elevation) + ' m)' : '');
@@ -239,30 +261,26 @@
     $('out').appendChild(box);
   }
 
-  $('f').addEventListener('submit', async function (e) {
+  $('f').addEventListener('submit', function (e) {
     e.preventDefault();
     var country = $('country').value, region = $('region').value, city = $('city').value;
-    $('out').innerHTML = '';
-    setStatus('Looking up ' + city + '…');
-    $('go').disabled = true;
-    try {
-      var list = await findPlaces(country, region, city);
-      $('go').disabled = false;
-      if (!list.length) { setStatus('No place called "' + city + '" found. Check the spelling.', true); return; }
-      var distinct = list.filter(function (p) { return /^PPL/.test(p.feature_code); });
-      var sameRegionTowns = distinct.filter(function (p) { return p.admin1 === list[0].admin1; });
-      if (region.trim() && !list[0]._regionMismatch) {
-        // A few same-named towns in one province: ask only if more than one is a real town.
-        if (sameRegionTowns.length > 1) return showChoices(sameRegionTowns);
-        return showPlace(list[0]);
-      }
-      if (distinct.length > 1) return showChoices(distinct);
-      showPlace(list[0]);
-    } catch (err) {
-      $('go').disabled = false;
-      setStatus(err.message || 'Something went wrong. Try again.', true);
+    if (countryCode(country) === undefined) {
+      setStatus('Country "' + country + '" not recognised. Pick one from the list.', true); return;
     }
+    var list = candidates(country, region, city, false);
+    if (!list.length) list = candidates(country, region, city, true);
+    if (!list.length) {
+      setStatus('No town called "' + city + '"' + (region ? ' in ' + region : '') + ' in our list. Check the spelling, or try the nearest larger town.', true);
+      $('out').innerHTML = ''; return;
+    }
+    if (list.length === 1) return showPlace(list[0]);
+    // Several matches: if one is far bigger than the rest, use it; otherwise ask.
+    if (list[0].population > 20 * (list[1].population || 1) && norm(list[0].name) === norm(city)) return showPlace(list[0]);
+    showChoices(list);
   });
+
+  setStatus('');
+  references().catch(function () { /* will retry on first search */ });
 })();
 </script>
 </body>
