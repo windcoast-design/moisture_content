@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Furniture Moisture Content Lookup</title>
+<style>
+  :root {
+    --ink: #1f2a2e; --muted: #5d6b70; --line: #d9e0e2; --bg: #f5f7f6;
+    --card: #ffffff; --accent: #2f6f5e; --accent-ink: #ffffff; --warn: #9a4b14;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         color: var(--ink); background: var(--bg); }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  form { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px;
+         display: grid; grid-template-columns: 1fr 1fr 1.3fr auto; gap: 12px; align-items: end; }
+  label { display: block; font-size: .85rem; font-weight: 600; margin-bottom: 4px; }
+  input { width: 100%; padding: 10px 12px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button { padding: 10px 18px; font: inherit; font-weight: 600; border: 0; border-radius: 6px;
+           background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  @media (max-width: 640px) { form { grid-template-columns: 1fr; } }
+  #status { margin: 16px 2px; color: var(--muted); min-height: 1.5em; }
+  #status.error { color: var(--warn); }
+  .result { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
+  .place { font-weight: 600; font-size: 1.1rem; }
+  .meta { color: var(--muted); font-size: .9rem; }
+  .big { font-size: 3.4rem; font-weight: 700; color: var(--accent); line-height: 1.1; margin: 14px 0 4px; }
+  .big small { font-size: 1.1rem; color: var(--muted); font-weight: 500; }
+  .choices button { display: block; width: 100%; text-align: left; margin-top: 8px; background: #eef3f1;
+                    color: var(--ink); font-weight: 500; }
+  details { margin-top: 20px; }
+  summary { cursor: pointer; font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: .9rem; }
+  th, td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  .note { color: var(--muted); font-size: .85rem; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Furniture Moisture Content Lookup</h1>
+  <p class="sub">Type where the furniture is going to get the moisture content range it should be built to.</p>
+
+  <form id="f" autocomplete="off">
+    <div><label for="country">Country</label>
+      <input id="country" list="countries" placeholder="Canada" required></div>
+    <div><label for="region">State / Province</label>
+      <input id="region" placeholder="BC"></div>
+    <div><label for="city">Town or city</label>
+      <input id="city" placeholder="Nanaimo" required></div>
+    <button id="go" type="submit">Get range</button>
+  </form>
+  <datalist id="countries">
+    <option>Canada</option><option>United States</option><option>Mexico</option>
+    <option>United Kingdom</option><option>Australia</option><option>New Zealand</option>
+    <option>Germany</option><option>France</option><option>Japan</option>
+  </datalist>
+
+  <div id="status" role="status"></div>
+  <div id="out"></div>
+
+  <p class="note">
+    Worked out from 10 years of local temperature and humidity (adjusted for the town's elevation),
+    converted to the conditions inside a heated or air-conditioned home, then to wood moisture content
+    using the USDA Wood Handbook equation. Calibrated so Vancouver Island gives 10–13 %.
+    Climate data: <a href="https://open-meteo.com/">Open-Meteo</a> (ERA5).
+  </p>
+</main>
+
+<script src="emc.js"></script>
+<script>
+(function () {
+  'use strict';
+  var YEARS = { start: '2015-01-01', end: '2024-12-31' };
+  var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+  var COUNTRY_ALIASES = {
+    'us': 'US', 'usa': 'US', 'u.s.': 'US', 'u.s.a.': 'US', 'america': 'US', 'united states': 'US',
+    'united states of america': 'US', 'ca': 'CA', 'can': 'CA', 'canada': 'CA', 'mexico': 'MX', 'mx': 'MX',
+    'uk': 'GB', 'u.k.': 'GB', 'england': 'GB', 'scotland': 'GB', 'wales': 'GB', 'great britain': 'GB',
+    'united kingdom': 'GB', 'australia': 'AU', 'au': 'AU', 'new zealand': 'NZ', 'nz': 'NZ',
+    'germany': 'DE', 'france': 'FR', 'japan': 'JP', 'ireland': 'IE'
+  };
+  var REGION_CODES = {
+    // Canada
+    AB: 'Alberta', BC: 'British Columbia', MB: 'Manitoba', NB: 'New Brunswick',
+    NL: 'Newfoundland and Labrador', NS: 'Nova Scotia', NT: 'Northwest Territories', NU: 'Nunavut',
+    ON: 'Ontario', PE: 'Prince Edward Island', PEI: 'Prince Edward Island', QC: 'Quebec', PQ: 'Quebec',
+    SK: 'Saskatchewan', YT: 'Yukon',
+    // United States
+    AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado',
+    CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia',
+    HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky',
+    LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota',
+    MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire',
+    NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota',
+    OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island',
+    SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont',
+    VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming'
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var norm = function (s) {
+    return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\./g, '').trim();
+  };
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function setStatus(msg, isError) { $('status').textContent = msg || ''; $('status').className = isError ? 'error' : ''; }
+
+  async function getJSON(url) {
+    var res = await fetch(url);
+    var data = await res.json().catch(function () { return {}; });
+    if (!res.ok || data.error) {
+      var reason = data.reason || ('HTTP ' + res.status);
+      if (/limit/i.test(reason)) throw new Error('The climate data service is busy (daily limit reached). Try again later.');
+      throw new Error(reason);
+    }
+    return data;
+  }
+
+  // ---- Finding the place ---------------------------------------------------
+  async function findPlaces(country, region, city) {
+    var code = COUNTRY_ALIASES[norm(country)] || (country.trim().length === 2 ? country.trim().toUpperCase() : '');
+    var url = 'https://geocoding-api.open-meteo.com/v1/search?count=50&language=en&format=json&name=' +
+              encodeURIComponent(city.trim()) + (code ? '&countryCode=' + code : '');
+    var data = await getJSON(url);
+    var list = data.results || [];
+    if (!code && country.trim()) {
+      list = list.filter(function (p) { return norm(p.country).indexOf(norm(country)) === 0; });
+    }
+    if (region.trim()) {
+      var want = norm(REGION_CODES[region.trim().toUpperCase()] || region);
+      var matched = list.filter(function (p) {
+        return norm(p.admin1).indexOf(want) === 0 || norm(p.admin2).indexOf(want) === 0;
+      });
+      if (matched.length) list = matched;
+      else if (list.length) list = list.map(function (p) { p._regionMismatch = true; return p; });
+    }
+    // Real towns first, then biggest population.
+    list.sort(function (a, b) {
+      var at = /^PPL/.test(a.feature_code) ? 0 : 1, bt = /^PPL/.test(b.feature_code) ? 0 : 1;
+      return at - bt || (b.population || 0) - (a.population || 0);
+    });
+    return list;
+  }
+
+  function placeLabel(p) {
+    return [p.name, p.admin2 && p.admin2 !== p.name ? p.admin2 : null, p.admin1, p.country]
+      .filter(Boolean).join(', ');
+  }
+
+  // ---- Climate data -------------------------------------------------------
+  var cache = {};
+  async function climateModel(lat, lon, elevation) {
+    var key = 'emc-v1:' + lat.toFixed(3) + ',' + lon.toFixed(3) + ',' + Math.round(elevation || 0);
+    if (cache[key]) return cache[key];
+    try {
+      var stored = localStorage.getItem(key);
+      if (stored) return (cache[key] = JSON.parse(stored));
+    } catch (e) { /* storage unavailable */ }
+
+    var url = 'https://archive-api.open-meteo.com/v1/archive?latitude=' + lat + '&longitude=' + lon +
+      (elevation != null ? '&elevation=' + elevation : '') +
+      '&start_date=' + YEARS.start + '&end_date=' + YEARS.end +
+      '&daily=temperature_2m_mean,dew_point_2m_mean&timezone=GMT';
+    var d = await getJSON(url);
+    var monthly = EMC.monthlyAverages(d.daily.time, d.daily.temperature_2m_mean, d.daily.dew_point_2m_mean);
+    var result = { monthly: monthly, gridElevation: d.elevation };
+    cache[key] = result;
+    try { localStorage.setItem(key, JSON.stringify(result)); } catch (e) { /* ignore */ }
+    return result;
+  }
+
+  // ---- Showing the result -------------------------------------------------
+  async function showPlace(p) {
+    $('out').innerHTML = '';
+    setStatus('Getting 10 years of climate data for ' + p.name + '…');
+    $('go').disabled = true;
+    try {
+      var ref = EMC.SETTINGS.reference;
+      var both = await Promise.all([
+        climateModel(p.latitude, p.longitude, p.elevation),
+        climateModel(ref.latitude, ref.longitude, ref.elevation)
+      ]);
+      var model = EMC.modelLocation(both[0].monthly);
+      var refModel = EMC.modelLocation(both[1].monthly);
+      var r = EMC.recommend(model, refModel);
+      setStatus('');
+      render(p, model, r);
+    } catch (err) {
+      setStatus(err.message || 'Something went wrong. Try again.', true);
+    } finally {
+      $('go').disabled = false;
+    }
+  }
+
+  function render(p, model, r) {
+    var rows = model.months.map(function (m, i) {
+      return '<tr><td>' + MONTHS[i] + '</td><td>' + m.outTempC.toFixed(1) + '</td><td>' +
+        Math.round(m.outRH * 100) + '</td><td>' + m.outEMC.toFixed(1) + '</td><td>' +
+        Math.round(m.inRH * 100) + '</td><td>' + (m.inEMC + (r.centre - model.meanEMC)).toFixed(1) + '</td></tr>';
+    }).join('');
+    $('out').innerHTML =
+      '<div class="result">' +
+        '<div class="place">' + esc(placeLabel(p)) + '</div>' +
+        '<div class="meta">Elevation ' + (p.elevation != null ? Math.round(p.elevation) + ' m' : 'unknown') +
+          ' · ' + p.latitude.toFixed(2) + ', ' + p.longitude.toFixed(2) + '</div>' +
+        (p._regionMismatch ? '<div class="meta" style="color:var(--warn)">No match in that state/province — showing the closest name match.</div>' : '') +
+        '<div class="big">' + r.low + '–' + r.high + ' % <small>moisture content</small></div>' +
+        '<div class="meta">Through the year, furniture there will sit at about ' +
+          r.seasonalLow.toFixed(1) + '–' + r.seasonalHigh.toFixed(1) + ' %.</div>' +
+        '<details><summary>Month by month</summary>' +
+          '<table><thead><tr><th>Month</th><th>Outdoor °C</th><th>Outdoor RH %</th><th>Outdoor wood EMC %</th>' +
+          '<th>Indoor RH %</th><th>Furniture MC %</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+        '</details>' +
+      '</div>';
+  }
+
+  function showChoices(list) {
+    setStatus('More than one place matches. Pick one:');
+    var box = document.createElement('div');
+    box.className = 'result choices';
+    list.slice(0, 8).forEach(function (p) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = placeLabel(p) + (p.elevation != null ? '  (' + Math.round(p.elevation) + ' m)' : '');
+      b.onclick = function () { showPlace(p); };
+      box.appendChild(b);
+    });
+    $('out').innerHTML = '';
+    $('out').appendChild(box);
+  }
+
+  $('f').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var country = $('country').value, region = $('region').value, city = $('city').value;
+    $('out').innerHTML = '';
+    setStatus('Looking up ' + city + '…');
+    $('go').disabled = true;
+    try {
+      var list = await findPlaces(country, region, city);
+      $('go').disabled = false;
+      if (!list.length) { setStatus('No place called "' + city + '" found. Check the spelling.', true); return; }
+      var distinct = list.filter(function (p) { return /^PPL/.test(p.feature_code); });
+      var sameRegionTowns = distinct.filter(function (p) { return p.admin1 === list[0].admin1; });
+      if (region.trim() && !list[0]._regionMismatch) {
+        // A few same-named towns in one province: ask only if more than one is a real town.
+        if (sameRegionTowns.length > 1) return showChoices(sameRegionTowns);
+        return showPlace(list[0]);
+      }
+      if (distinct.length > 1) return showChoices(distinct);
+      showPlace(list[0]);
+    } catch (err) {
+      $('go').disabled = false;
+      setStatus(err.message || 'Something went wrong. Try again.', true);
+    }
+  });
+})();
+</script>
+</body>
+</html>
