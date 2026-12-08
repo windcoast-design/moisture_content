@@ -16,7 +16,7 @@
   h1 { font-size: 1.6rem; margin: 0 0 4px; }
   .sub { color: var(--muted); margin: 0 0 24px; }
   form { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px;
-         display: grid; grid-template-columns: 1fr 1fr 1.3fr auto; gap: 12px; align-items: end; }
+         display: grid; grid-template-columns: 1.5fr 1fr 1fr auto; gap: 12px; align-items: end; }
   label { display: block; font-size: .85rem; font-weight: 600; margin-bottom: 4px; }
   input { width: 100%; padding: 10px 12px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
   input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -24,6 +24,14 @@
            background: var(--accent); color: var(--accent-ink); cursor: pointer; }
   button:disabled { opacity: .6; cursor: wait; }
   @media (max-width: 640px) { form { grid-template-columns: 1fr; } }
+  .town { position: relative; }
+  input::placeholder { color: #a8b3b6; font-style: italic; }
+  .suggest { position: absolute; z-index: 10; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px 0;
+             list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 8px;
+             box-shadow: 0 6px 18px rgba(0,0,0,.12); max-height: 340px; overflow-y: auto; min-width: 320px; }
+  .suggest li { padding: 7px 12px; cursor: pointer; }
+  .suggest li .sub { color: var(--muted); font-size: .85rem; }
+  .suggest li[aria-selected="true"], .suggest li:hover { background: #eef3f1; }
   #status { margin: 16px 2px; color: var(--muted); min-height: 1.5em; }
   #status.error { color: var(--warn); }
   .result { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
@@ -74,18 +82,19 @@
 <body>
 <main>
   <h1>Furniture Moisture Content Lookup</h1>
-  <p class="sub">Type where the furniture is going to get the moisture content range it should be built to.</p>
+  <p class="sub">Start typing the town the furniture is going to, pick it from the list, and get the moisture content range it should be built to.</p>
 
   <form id="f" autocomplete="off">
+    <div class="town"><label for="city">Town or city</label>
+      <input id="city" placeholder="Start typing, e.g. Banff" required role="combobox" aria-autocomplete="list"
+             aria-expanded="false" aria-controls="suggest">
+      <ul id="suggest" class="suggest" role="listbox" hidden></ul></div>
+    <div><label for="region">Province / State</label>
+      <input id="region" placeholder="fills in"></div>
     <div><label for="country">Country</label>
-      <input id="country" list="countries" placeholder="Canada" required></div>
-    <div><label for="region">State / Province</label>
-      <input id="region" placeholder="BC"></div>
-    <div><label for="city">Town or city</label>
-      <input id="city" list="towns" placeholder="Nanaimo" required></div>
+      <input id="country" list="countries" placeholder="fills in"></div>
     <button id="go" type="submit">Get range</button>
   </form>
-  <datalist id="towns"></datalist>
   <datalist id="countries">
     <option>Canada</option><option>United States</option><option>Mexico</option>
     <option>United Kingdom</option><option>Australia</option><option>New Zealand</option>
@@ -190,19 +199,79 @@
       if (cc === undefined && norm(p.country).indexOf(norm(country)) !== 0) return false;
       if (!(prefix ? p.key.indexOf(key) === 0 : p.key === key)) return false;
       return regionMatches(p, region);
-    }); // PLACES is already biggest-first
+    }).sort(function (a, b) {
+      // Exact name first, then Canada, then the US, then elsewhere; biggest first within each.
+      var ea = a.key === key ? 0 : 1, eb = b.key === key ? 0 : 1;
+      return ea - eb || (HOME[a.cc] || 9) - (HOME[b.cc] || 9) || b.population - a.population;
+    });
   }
+  var HOME = { CA: 1, US: 2 };
   function placeLabel(p) { return [p.name, p.region, p.country].filter(Boolean).join(', '); }
 
   // Town suggestions while typing.
   var suggestTimer;
+  // Staff can type "Banff", or narrow it with "Banff, AB" / "Victoria, BC, Canada".
+  // Province and country boxes only narrow the list if the user typed them;
+  // values we filled in from a pick are cleared when they start a new town.
+  var filled = false, shown = [], active = -1;
+  function typedParts() {
+    var parts = $('city').value.split(',');
+    return {
+      city: parts[0],
+      region: parts[1] !== undefined ? parts[1] : $('region').value,
+      country: parts[2] !== undefined ? parts[2] : $('country').value
+    };
+  }
+  function closeSuggest() {
+    $('suggest').hidden = true; $('city').setAttribute('aria-expanded', 'false'); active = -1;
+  }
+  function drawSuggest() {
+    var box = $('suggest');
+    box.innerHTML = shown.map(function (p, i) {
+      return '<li role="option" data-i="' + i + '" aria-selected="' + (i === active) + '"><b>' + esc(p.name) + '</b> <span class="sub">' +
+        esc([p.region, p.country].filter(Boolean).join(', ')) + (p.elevation != null ? ' · ' + Math.round(p.elevation) + ' m' : '') + '</span></li>';
+    }).join('');
+    box.hidden = !shown.length;
+    $('city').setAttribute('aria-expanded', String(!!shown.length));
+  }
+  function pick(p) {
+    $('city').value = p.name;
+    $('region').value = p.region;
+    $('country').value = p.country;
+    filled = true;
+    closeSuggest();
+    showPlace(p);
+  }
   $('city').addEventListener('input', function () {
+    if (filled) { $('region').value = ''; $('country').value = ''; filled = false; }
     clearTimeout(suggestTimer);
     suggestTimer = setTimeout(function () {
-      var list = $('city').value.trim().length < 2 ? [] :
-        candidates($('country').value, $('region').value, $('city').value, true).slice(0, 12);
-      $('towns').innerHTML = list.map(function (p) { return '<option value="' + esc(p.name) + '">' + esc(placeLabel(p)) + '</option>'; }).join('');
-    }, 150);
+      var t = typedParts();
+      shown = norm(t.city).length < 2 ? [] : candidates(t.country, t.region, t.city, true).slice(0, 10);
+      active = shown.length ? 0 : -1;
+      drawSuggest();
+    }, 120);
+  });
+  $('city').addEventListener('keydown', function (e) {
+    if ($('suggest').hidden) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length;
+      drawSuggest();
+      var li = $('suggest').children[active]; if (li) li.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && active >= 0) {
+      e.preventDefault(); pick(shown[active]);
+    } else if (e.key === 'Escape') {
+      closeSuggest();
+    }
+  });
+  $('suggest').addEventListener('mousedown', function (e) {
+    var li = e.target.closest('li'); if (!li) return;
+    e.preventDefault(); pick(shown[+li.getAttribute('data-i')]);
+  });
+  $('city').addEventListener('blur', function () { setTimeout(closeSuggest, 100); });
+  ['region', 'country'].forEach(function (id) {
+    $(id).addEventListener('input', function () { filled = false; });
   });
 
   // ---- Climate data (NASA POWER) -------------------------------------------
@@ -415,7 +484,7 @@
       var b = document.createElement('button');
       b.type = 'button';
       b.textContent = placeLabel(p) + (p.elevation != null ? '  (' + Math.round(p.elevation) + ' m)' : '');
-      b.onclick = function () { showPlace(p); };
+      b.onclick = function () { pick(p); };
       box.appendChild(b);
     });
     $('out').innerHTML = '';
@@ -424,7 +493,8 @@
 
   $('f').addEventListener('submit', function (e) {
     e.preventDefault();
-    var country = $('country').value, region = $('region').value, city = $('city').value;
+    closeSuggest();
+    var t = typedParts(), country = t.country, region = t.region, city = t.city;
     if (countryCode(country) === undefined) {
       setStatus('Country "' + country + '" not recognised. Pick one from the list.', true); return;
     }
