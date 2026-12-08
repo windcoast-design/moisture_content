@@ -430,6 +430,15 @@
     }
     var list = candidates(country, region, city, false);
     if (!list.length) list = candidates(country, region, city, true);
+    if (!list.length && (country.trim() || region.trim())) {
+      // Maybe the country or state/province was wrong: look everywhere.
+      var elsewhere = candidates('', '', city, false);
+      if (elsewhere.length) {
+        showChoices(elsewhere);
+        setStatus('No "' + city + '" in ' + [region, country].filter(function (x) { return x.trim(); }).join(', ') + '. Did you mean one of these?', true);
+        return;
+      }
+    }
     if (!list.length) {
       setStatus('No town called "' + city + '"' + (region ? ' in ' + region : '') + ' in our list. Check the spelling, or try the nearest larger town.', true);
       $('out').innerHTML = ''; return;
