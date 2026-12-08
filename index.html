@@ -36,9 +36,38 @@
   details { margin-top: 20px; }
   summary { cursor: pointer; font-weight: 600; }
   table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: .9rem; }
+  td { white-space: nowrap; }
   th, td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; }
   th:first-child, td:first-child { text-align: left; }
   tr.dry td { background: #fbf1e6; }
+  tr.total td { font-weight: 600; border-top: 2px solid var(--line); }
+  h3 { font-size: 1rem; margin: 22px 0 6px; }
+  .flag { margin-top: 12px; padding: 10px 12px; background: #fdf3e7; border-radius: 6px; color: var(--warn); font-size: .9rem; }
+  .scroll { overflow-x: auto; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .stat .v { font-size: 1.3rem; font-weight: 700; }
+  .stat .l { font-size: .8rem; color: var(--muted); }
+  @media (max-width: 640px) { .stats { grid-template-columns: 1fr 1fr; } }
+  .assume { padding-left: 18px; font-size: .9rem; }
+  .assume li { margin: 6px 0; }
+  .chart { position: relative; }
+  .chart svg { width: 100%; height: auto; display: block; }
+  .chart .grid { stroke: #e7ecee; stroke-width: 1; }
+  .chart .ax { fill: var(--muted); font-size: 11px; }
+  .chart .band { fill: #2f6f5e; opacity: .12; }
+  .chart .band-l { fill: var(--accent); font-size: 11px; font-weight: 600; }
+  .chart .line-f { fill: none; stroke: #257de0; stroke-width: 2; }
+  .chart .line-o { fill: none; stroke: #f47230; stroke-width: 2; stroke-dasharray: 5 4; }
+  .chart .dot-f { fill: #257de0; stroke: #fff; stroke-width: 2; }
+  .chart .dot-f.dry { r: 6; }
+  .chart .lab { fill: var(--ink); font-size: 12px; }
+  .chart .cross { stroke: #9aa7ab; stroke-width: 1; }
+  .chart .hit { fill: transparent; cursor: crosshair; }
+  .chart .tip { position: absolute; top: 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px;
+                padding: 6px 10px; font-size: .85rem; box-shadow: 0 2px 8px rgba(0,0,0,.08); pointer-events: none; width: 210px; white-space: nowrap; }
+  .sw { display: inline-block; width: 10px; height: 3px; margin-right: 6px; vertical-align: middle; }
+  .sw.f { background: #257de0; } .sw.o { background: #f47230; }
   .note { color: var(--muted); font-size: .85rem; margin-top: 24px; }
 </style>
 </head>
@@ -191,14 +220,14 @@
   }
   async function modelFor(lat, lon, elevation) {
     var c = await climate(lat, lon);
-    return EMC.modelLocation(EMC.adjustForElevation(c.monthly, c.gridElevation, elevation));
+    return { model: EMC.modelLocation(EMC.adjustForElevation(c.monthly, c.gridElevation, elevation)), gridElevation: c.gridElevation };
   }
   var refsPromise = null;
   function references() {
     if (!refsPromise) {
       refsPromise = Promise.all(EMC.SETTINGS.references.map(function (r) {
         return modelFor(r.latitude, r.longitude, r.elevation).then(function (m) {
-          return Object.assign({}, r, { value: m.drySeasonEMC });
+          return Object.assign({}, r, { value: m.model.drySeasonEMC });
         });
       }));
       refsPromise.catch(function () { refsPromise = null; });
@@ -214,7 +243,7 @@
     try {
       var both = await Promise.all([modelFor(p.latitude, p.longitude, p.elevation), references()]);
       setStatus('');
-      render(p, both[0], EMC.recommend(both[0], both[1]));
+      render(p, both[0], both[1], EMC.recommend(both[0].model, both[1]));
     } catch (err) {
       setStatus(err.message || 'Something went wrong. Try again.', true);
     } finally {
@@ -222,28 +251,160 @@
     }
   }
 
-  function render(p, model, r) {
+  function render(p, info, refs, r) {
+    var model = info.model, s = EMC.SETTINGS;
+    var shift = r.centre - model.drySeasonEMC;           // raw indoor estimate -> our calibrated scale
+    var furn = model.months.map(function (m) { return m.inEMC + shift; });
     var dry = model.driestMonths.map(function (i) { return MONTHS[i]; }).join(', ');
+    var lo = Math.min.apply(null, furn), hi = Math.max.apply(null, furn);
+    var loM = MONTHS[furn.indexOf(lo)], hiM = MONTHS[furn.indexOf(hi)];
+    var swing = hi - lo;
+    // Wood Handbook dimensional change coefficient, red oak, flat-sawn (tangential): 0.00369 per % MC.
+    var movement = 500 * 0.00369 * swing;
+
+    // Where this place sits among the reference places.
+    var sorted = refs.slice().sort(function (a, b) { return a.value - b.value; });
+    var below = null, above = null;
+    sorted.forEach(function (x) {
+      if (x.value <= model.drySeasonEMC) below = x;
+      if (x.value >= model.drySeasonEMC && !above) above = x;
+    });
+    var calText;
+    if (below && above && below !== above) {
+      calText = 'Its dry season (' + model.drySeasonEMC.toFixed(1) + ' %) falls between ' + esc(below.label) +
+        ' (' + below.value.toFixed(1) + ' %, built to ' + below.low + '–' + below.high + ' %) and ' + esc(above.label) +
+        ' (' + above.value.toFixed(1) + ' %, built to ' + above.low + '–' + above.high + ' %), so the range is set between theirs.';
+    } else if (below && above) {
+      calText = 'Its dry season matches ' + esc(below.label) + ', so it gets the same range.';
+    } else {
+      var edge = below || above;
+      calText = 'Its dry season (' + model.drySeasonEMC.toFixed(1) + ' %) is ' + (below ? 'damper' : 'drier') +
+        ' than all our reference places. The range is extended from ' + esc(edge.label) + ' (' + edge.value.toFixed(1) +
+        ' %, built to ' + edge.low + '–' + edge.high + ' %) point for point, without a proven range to check it against.';
+    }
+
+    var dz = (p.elevation != null && info.gridElevation != null) ? p.elevation - info.gridElevation : null;
+    var flags = [];
+    if (p.elevation == null) flags.push('This town has no elevation on record, so no height correction was made.');
+    if (dz != null && Math.abs(dz) > 400) flags.push('The town sits ' + Math.abs(Math.round(dz)) + ' m ' + (dz > 0 ? 'above' : 'below') +
+      ' the average height of its climate grid square, so the height correction is large. Mountain valleys and slopes can differ from the estimate.');
+    if (!(below && above)) flags.push('The range is extended beyond our proven places (see Calibration below).');
+    if (r.low <= s.minLow) flags.push('The range hit the minimum we allow (' + s.minLow + ' %).');
+
     var rows = model.months.map(function (m, i) {
       var isDry = model.driestMonths.indexOf(i) >= 0;
-      return '<tr' + (isDry ? ' class="dry"' : '') + '><td>' + MONTHS[i] + '</td><td>' + m.outTempC.toFixed(1) +
-        '</td><td>' + Math.round(m.outRH * 100) + '</td><td>' + m.outEMC.toFixed(1) + '</td><td>' +
-        Math.round(m.inTempC) + (m.cooled ? ' AC' : '') + '</td><td>' + Math.round(m.inRH * 100) +
-        '</td><td>' + m.inEMC.toFixed(1) + '</td></tr>';
+      return '<tr' + (isDry ? ' class="dry"' : '') + '><td>' + MONTHS[i] + (isDry ? ' ●' : '') + '</td><td>' + m.outTempC.toFixed(1) +
+        '</td><td>' + m.outDewC.toFixed(1) + '</td><td>' + Math.round(m.outRH * 100) + '</td><td>' + m.outEMC.toFixed(1) +
+        '</td><td>' + Math.round(m.inTempC) + (m.cooled ? ' (AC)' : '') + '</td><td>' + Math.round(m.inRH * 100) +
+        '</td><td>' + m.inEMC.toFixed(1) + '</td><td><b>' + furn[i].toFixed(1) + '</b></td></tr>';
     }).join('');
+    var mean = function (f) { return model.months.reduce(function (t, m, i) { return t + f(m, i); }, 0) / 12; };
+    rows += '<tr class="total"><td>Year</td><td>' + mean(function (m) { return m.outTempC; }).toFixed(1) + '</td><td>' +
+      mean(function (m) { return m.outDewC; }).toFixed(1) + '</td><td>' + Math.round(mean(function (m) { return m.outRH; }) * 100) +
+      '</td><td>' + mean(function (m) { return m.outEMC; }).toFixed(1) + '</td><td></td><td>' +
+      Math.round(mean(function (m) { return m.inRH; }) * 100) + '</td><td>' + mean(function (m) { return m.inEMC; }).toFixed(1) +
+      '</td><td><b>' + mean(function (m, i) { return furn[i]; }).toFixed(1) + '</b></td></tr>';
+
     $('out').innerHTML =
       '<div class="result">' +
         '<div class="place">' + esc(placeLabel(p)) + '</div>' +
         '<div class="meta">Elevation ' + (p.elevation != null ? Math.round(p.elevation) + ' m' : 'unknown') +
           ' · ' + p.latitude.toFixed(2) + ', ' + p.longitude.toFixed(2) + '</div>' +
         '<div class="big">' + r.low + '–' + r.high + ' % <small>moisture content</small></div>' +
-        '<div class="meta">Driest months indoors: ' + dry + '.</div>' +
-        '<details><summary>Month by month</summary>' +
-          '<table><thead><tr><th>Month</th><th>Outdoor °C</th><th>Outdoor RH %</th><th>Outdoor wood EMC %</th>' +
-          '<th>Indoor °C</th><th>Indoor RH %</th><th>Indoor wood EMC %</th></tr></thead><tbody>' + rows + '</tbody></table>' +
-          '<p class="meta">Indoor wood EMC is the raw estimate before calibration. Shaded rows are the driest months, which set the range.</p>' +
+        '<div class="meta">Through the year, furniture there will move between about ' + lo.toFixed(1) + ' % (' + loM + ') and ' +
+          hi.toFixed(1) + ' % (' + hiM + ').</div>' +
+        (flags.length ? '<div class="flag">⚠ ' + flags.map(esc).join('<br>⚠ ') + '</div>' : '') +
+        '<details><summary>More details</summary>' +
+          '<h3>Through the year</h3>' + chart(furn, model.months.map(function (m) { return m.outEMC; }), r, model.driestMonths) +
+          '<div class="stats">' +
+            stat(swing.toFixed(1) + ' pts', 'Seasonal swing indoors') +
+            stat(lo.toFixed(1) + ' %', 'Driest (' + loM + ')') +
+            stat(hi.toFixed(1) + ' %', 'Dampest (' + hiM + ')') +
+            stat('≈ ' + movement.toFixed(1) + ' mm', 'Movement across a 500 mm flat-sawn red oak panel') +
+          '</div>' +
+          '<h3>Climate averages, month by month</h3>' +
+          '<div class="scroll"><table><thead><tr><th>Month</th><th>Outdoor °C</th><th>Dew point °C</th><th>Outdoor RH %</th>' +
+          '<th>Outdoor wood EMC %</th><th>Indoor °C</th><th>Indoor RH %</th><th>Indoor wood EMC % (raw)</th><th>Furniture MC % (calibrated)</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody></table></div>' +
+          '<p class="meta">● = the ' + s.dryMonths + ' driest months indoors (' + dry + '), which set the range. ' +
+          'Outdoor wood EMC is what unprotected wood outside or in an unheated building would reach.</p>' +
+          '<h3>How this was estimated</h3><ul class="assume">' +
+            '<li><b>Climate:</b> NASA POWER monthly averages, 2001–2020, for the climate grid square around the town ' +
+              '(about 50 × 60 km, average height ' + (info.gridElevation != null ? Math.round(info.gridElevation) + ' m' : 'unknown') + ').</li>' +
+            '<li><b>Height correction:</b> ' + (dz == null ? 'none (no town elevation).' :
+              'the town is ' + Math.abs(Math.round(dz)) + ' m ' + (dz >= 0 ? 'above' : 'below') + ' the grid average, so temperatures were ' +
+              (dz >= 0 ? 'lowered' : 'raised') + ' by ' + Math.abs(s.lapseRate * dz / 1000).toFixed(1) + ' °C and dew points by ' +
+              Math.abs(s.dewLapseRate * dz / 1000).toFixed(1) + ' °C (' + s.lapseRate + ' and ' + s.dewLapseRate + ' °C per 1,000 m).') + '</li>' +
+            '<li><b>Inside the home:</b> heated to at least ' + s.heatTo + ' °C; air conditioned to ' + s.coolTo + ' °C and at most ' +
+              Math.round(s.acMaxRH * 100) + ' % humidity in months averaging over ' + s.acAbove + ' °C outdoors; cooking, showers and people add up to ' +
+              s.indoorMoistureHpa + ' hPa of moisture when it is freezing out, tapering to none at 20 °C.</li>' +
+            '<li><b>Wood moisture:</b> Hailwood-Horrobin equation (USDA Wood Handbook), from indoor temperature and humidity.</li>' +
+            '<li><b>Driest season:</b> average of the ' + s.dryMonths + ' driest indoor months = ' + model.drySeasonEMC.toFixed(1) + ' % (raw).</li>' +
+            '<li><b>Calibration:</b> ' + calText + '</li>' +
+            '<li><b>Rounding:</b> the middle of the range (' + r.centre.toFixed(1) + ' %) is rounded to a ' + s.bandWidth + '-point band.</li>' +
+            '<li><b>Panel movement:</b> seasonal swing × 0.00369 per % (Wood Handbook, red oak, tangential) × 500 mm. Quartersawn stock moves about half as much.</li>' +
+            '<li><b>Not included:</b> humidifiers, dehumidifiers, wood stoves, homes left unheated, or waterfront microclimates. These can move wood 2–4 points either way.</li>' +
+          '</ul>' +
         '</details>' +
       '</div>';
+    wireChart();
+  }
+
+  function stat(value, label) { return '<div class="stat"><div class="v">' + value + '</div><div class="l">' + esc(label) + '</div></div>'; }
+
+  // Line chart: furniture MC (calibrated) and outdoor wood EMC by month, target band shaded.
+  function chart(furn, outdoor, r, dryIdx) {
+    var W = 640, H = 240, L = 40, R = 140, T = 14, B = 28, pw = W - L - R, ph = H - T - B;
+    var all = furn.concat(outdoor, [r.low, r.high]);
+    var yMin = Math.max(0, Math.floor(Math.min.apply(null, all)) - 1), yMax = Math.ceil(Math.max.apply(null, all)) + 1;
+    var x = function (i) { return L + pw * (i + 0.5) / 12; };
+    var y = function (v) { return T + ph * (1 - (v - yMin) / (yMax - yMin)); };
+    var path = function (a) { return a.map(function (v, i) { return (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1); }).join(''); };
+    var step = yMax - yMin > 12 ? 4 : 2, g = '';
+    for (var v = Math.ceil(yMin / step) * step; v <= yMax; v += step) {
+      g += '<line x1="' + L + '" x2="' + (L + pw) + '" y1="' + y(v) + '" y2="' + y(v) + '" class="grid"/>' +
+           '<text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" class="ax" text-anchor="end">' + v + '</text>';
+    }
+    var months = MONTHS.map(function (m, i) {
+      return '<text x="' + x(i) + '" y="' + (H - 8) + '" class="ax" text-anchor="middle">' + m + '</text>';
+    }).join('');
+    var dots = furn.map(function (v, i) {
+      return '<circle cx="' + x(i) + '" cy="' + y(v) + '" r="4" class="dot-f' + (dryIdx.indexOf(i) >= 0 ? ' dry' : '') + '"/>';
+    }).join('');
+    var hits = MONTHS.map(function (m, i) {
+      return '<rect class="hit" data-i="' + i + '" x="' + (L + pw * i / 12) + '" y="' + T + '" width="' + (pw / 12) + '" height="' + ph + '"/>';
+    }).join('');
+    // End labels, nudged apart if they would collide.
+    var yf = y(furn[11]), yo = y(outdoor[11]);
+    if (Math.abs(yf - yo) < 26) { var mid = (yf + yo) / 2, up = yf <= yo; yf = mid + (up ? -13 : 13); yo = mid + (up ? 13 : -13); }
+    window.__chart = { furn: furn, outdoor: outdoor, x: x, y: y };
+    return '<div class="chart"><svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Moisture content by month">' +
+      '<rect x="' + L + '" width="' + pw + '" y="' + y(r.high) + '" height="' + (y(r.low) - y(r.high)) + '" class="band"/>' +
+      '<text x="' + (L + 6) + '" y="' + (y(r.high) + 13) + '" class="band-l">Build to ' + r.low + '–' + r.high + ' %</text>' +
+      g + months +
+      '<line class="cross" x1="0" x2="0" y1="' + T + '" y2="' + (T + ph) + '" visibility="hidden"/>' +
+      '<path d="' + path(outdoor) + '" class="line-o"/><path d="' + path(furn) + '" class="line-f"/>' + dots +
+      '<text x="' + (L + pw + 8) + '" y="' + (yf + 4) + '" class="lab">Furniture indoors</text>' +
+      '<text x="' + (L + pw + 8) + '" y="' + (yo + 4) + '" class="lab">Outdoor wood</text>' +
+      hits + '</svg><div class="tip" hidden></div></div>' +
+      '<p class="meta">Moisture content, %. Larger dots = driest months.</p>';
+  }
+
+  function wireChart() {
+    var box = document.querySelector('.chart'); if (!box) return;
+    var tip = box.querySelector('.tip'), cross = box.querySelector('.cross'), c = window.__chart;
+    box.querySelectorAll('.hit').forEach(function (h) {
+      h.addEventListener('mouseenter', function () {
+        var i = +h.getAttribute('data-i');
+        cross.setAttribute('x1', c.x(i)); cross.setAttribute('x2', c.x(i)); cross.setAttribute('visibility', 'visible');
+        tip.innerHTML = '<b>' + MONTHS[i] + '</b><br><span class="sw f"></span>Furniture indoors ' + c.furn[i].toFixed(1) +
+          ' %<br><span class="sw o"></span>Outdoor wood ' + c.outdoor[i].toFixed(1) + ' %';
+        var svg = box.querySelector('svg'), k = svg.getBoundingClientRect().width / 640;
+        tip.style.left = Math.min(c.x(i) * k + 12, svg.getBoundingClientRect().width - 220) + 'px';
+        tip.hidden = false;
+      });
+    });
+    box.addEventListener('mouseleave', function () { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
   }
 
   function showChoices(list) {

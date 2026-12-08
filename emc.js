@@ -103,6 +103,7 @@
       var inside = indoorConditions(m.tempC, m.dewPointC, s);
       return {
         outTempC: m.tempC,
+        outDewC: m.dewPointC,
         outRH: outRH,
         outEMC: emc(m.tempC, outRH),
         inTempC: inside.tempC,
