@@ -29,6 +29,7 @@
     // Places whose range we know works. Add more to sharpen the results.
     references: [
       { label: 'Vancouver Island (Victoria, BC)', latitude: 48.436, longitude: -123.352, elevation: 18, low: 10, high: 13 },
+      { label: 'Lower Mainland (Vancouver, BC)', latitude: 49.25, longitude: -123.119, elevation: 70, low: 10, high: 13 },
       { label: 'Edmonton, AB', latitude: 53.551, longitude: -113.469, elevation: 668, low: 4, high: 7 },
       { label: 'Hawaii (Honolulu)', latitude: 21.307, longitude: -157.858, elevation: 18, low: 10, high: 13 },
       { label: 'New Mexico (Santa Fe)', latitude: 35.687, longitude: -105.938, elevation: 2134, low: 4, high: 7 }
@@ -43,6 +44,16 @@
     // colder outside. Falls to nothing at 20 °C outside.
     indoorMoistureHpa: 3,
     dryMonths: 3,          // how many of the driest months to average
+    // NASA's climate data comes in grid squares of 0.5° latitude x 0.625° longitude
+    // (about 55 x 45 km). We blend the 3 x 3 block of squares around the town
+    // (about 165 km across) so neighbouring towns get the same answer, favouring
+    // squares that are nearer and whose average height is close to the town's:
+    // a sea-level city next to mountains takes its climate from the lowland
+    // squares, not the mountain ones.
+    gridLat: 0.5,
+    gridLon: 0.625,
+    blendSpread: 1.2,      // distance weighting, in grid squares (bigger = smoother)
+    heightSimilarity: 300, // m: a square 300 m off the town's height counts ~37 % as much
     lapseRate: 6.5,        // °C per km: temperature drop with height
     dewLapseRate: 2.0      // °C per km: dew point drop with height
   };
@@ -93,6 +104,61 @@
       var t = m.tempC - s.lapseRate * dz;
       return { tempC: t, dewPointC: Math.min(m.dewPointC - s.dewLapseRate * dz, t) };
     });
+  }
+
+  // The 3 x 3 grid squares around a point, with distance weights.
+  function gridCells(lat, lon, s) {
+    s = s || SETTINGS;
+    var ci = Math.round(lat / s.gridLat), cj = Math.round(lon / s.gridLon), out = [];
+    var r = function (v) { return Math.round(v * 1000) / 1000; };
+    for (var i = -1; i <= 1; i++) {
+      for (var j = -1; j <= 1; j++) {
+        var la = (ci + i) * s.gridLat, lo = (cj + j) * s.gridLon;
+        if (la > 90 || la < -90) continue;
+        var d2 = Math.pow((lat - la) / s.gridLat, 2) + Math.pow((lon - lo) / s.gridLon, 2);
+        out.push({ latitude: r(la), longitude: r(lo), weight: Math.exp(-d2 / (2 * s.blendSpread * s.blendSpread)) });
+      }
+    }
+    return out;
+  }
+
+  // Blend grid squares into one climate for the town.
+  // cells: [{ weight, monthly, gridElevation }] (weight from gridCells).
+  // Each square is first corrected to the town's height, then weighted by distance
+  // and by how close its average height is to the town's.
+  function blendCells(cells, townElevation, s) {
+    s = s || SETTINGS;
+    var parts = cells.map(function (c) {
+      var w = c.weight;
+      if (townElevation != null && c.gridElevation != null) {
+        w *= Math.exp(-Math.abs(c.gridElevation - townElevation) / s.heightSimilarity);
+      }
+      return { w: w, monthly: adjustForElevation(c.monthly, c.gridElevation, townElevation, s), gridElevation: c.gridElevation };
+    });
+    var total = parts.reduce(function (t, p) { return t + p.w; }, 0);
+    if (!(total > 0)) { parts.forEach(function (p) { p.w = 1; }); total = parts.length; }
+    var monthly = [];
+    for (var m = 0; m < 12; m++) {
+      var t = 0, v = 0;
+      parts.forEach(function (p) {
+        t += p.w * p.monthly[m].tempC;
+        v += p.w * satVapourPressure(p.monthly[m].dewPointC); // blend moisture, not dew point
+      });
+      monthly.push({ tempC: t / total, dewPointC: Math.min(dewPointFromVapour(v / total), t / total) });
+    }
+    var gridElevation = parts.reduce(function (t, p) { return t + p.w * p.gridElevation; }, 0) / total;
+    return {
+      monthly: monthly,
+      gridElevation: gridElevation,          // weighted average height of the squares used
+      cells: parts.map(function (p, i) {
+        return { latitude: cells[i].latitude, longitude: cells[i].longitude, gridElevation: p.gridElevation, share: p.w / total };
+      })
+    };
+  }
+
+  function dewPointFromVapour(hPa) {
+    var g = Math.log(hPa / 6.112);
+    return (243.12 * g) / (17.62 - g);
   }
 
   // monthly: array of 12 { tempC, dewPointC } outdoor averages.
@@ -172,6 +238,8 @@
     emc: emc,
     indoorConditions: indoorConditions,
     adjustForElevation: adjustForElevation,
+    gridCells: gridCells,
+    blendCells: blendCells,
     modelLocation: modelLocation,
     calibrate: calibrate,
     recommend: recommend,

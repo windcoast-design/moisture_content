@@ -108,7 +108,7 @@
     Worked out from 20 years of local temperature and humidity (corrected to the town's elevation),
     converted to the conditions inside a heated or air-conditioned home, then to wood moisture content
     using the USDA Wood Handbook equation. The range is set by the driest 3 months, when furniture cracks,
-    and calibrated to our proven ranges: Vancouver Island 10–13 %, Hawaii 10–13 %, Edmonton 4–7 %, New Mexico 4–7 %.<br>
+    and calibrated to our proven ranges: Vancouver Island and the Lower Mainland 10–13 %, Hawaii 10–13 %, Edmonton 4–7 %, New Mexico 4–7 %.<br>
     Climate data: <a href="https://power.larc.nasa.gov/">NASA POWER</a> (public domain).
     Town list: <a href="https://www.geonames.org/">GeoNames</a> (CC BY 4.0).
   </p>
@@ -120,7 +120,7 @@
 (function () {
   'use strict';
   var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  var CACHE_VERSION = 'emc-v2';
+  var CACHE_VERSION = 'emc-v3';
 
   var COUNTRY_ALIASES = {
     'us': 'US', 'usa': 'US', 'america': 'US', 'united states': 'US', 'united states of america': 'US',
@@ -288,8 +288,10 @@
     return data;
   }
   async function modelFor(lat, lon, elevation) {
-    var c = await climate(lat, lon);
-    return { model: EMC.modelLocation(EMC.adjustForElevation(c.monthly, c.gridElevation, elevation)), gridElevation: c.gridElevation };
+    var cells = EMC.gridCells(lat, lon);
+    var data = await Promise.all(cells.map(function (c) { return climate(c.latitude, c.longitude); }));
+    var b = EMC.blendCells(cells.map(function (c, i) { return Object.assign({}, c, data[i]); }), elevation);
+    return { model: EMC.modelLocation(b.monthly), gridElevation: b.gridElevation, cells: b.cells };
   }
   var refsPromise = null;
   function references() {
@@ -356,7 +358,7 @@
     var flags = [];
     if (p.elevation == null) flags.push('This town has no elevation on record, so no height correction was made.');
     if (dz != null && Math.abs(dz) > 400) flags.push('The town sits ' + Math.abs(Math.round(dz)) + ' m ' + (dz > 0 ? 'above' : 'below') +
-      ' the average height of its climate grid square, so the height correction is large. Mountain valleys and slopes can differ from the estimate.');
+      ' the average height of the climate data around it, so the height correction is large. Mountain valleys and slopes can differ from the estimate.');
     if (!(below && above)) flags.push('The range is extended beyond our proven places (see Calibration below).');
     if (r.low <= s.minLow) flags.push('The range hit the minimum we allow (' + s.minLow + ' %).');
 
@@ -398,10 +400,12 @@
           '<p class="meta">● = the ' + s.dryMonths + ' driest months indoors (' + dry + '), which set the range. ' +
           'Outdoor wood EMC is what unprotected wood outside or in an unheated building would reach.</p>' +
           '<h3>How this was estimated</h3><ul class="assume">' +
-            '<li><b>Climate:</b> NASA POWER monthly averages, 2001–2020, for the climate grid square around the town ' +
-              '(about 50 × 60 km, average height ' + (info.gridElevation != null ? Math.round(info.gridElevation) + ' m' : 'unknown') + ').</li>' +
+            '<li><b>Climate:</b> NASA POWER monthly averages, 2001–2020. NASA gives one average per grid square (about 55 × 45 km), so we blend the ' +
+              info.cells.length + ' squares around the town (about 165 km across). Nearer squares, and squares whose average height is close to the town\'s, count most, ' +
+              'so nearby towns get similar answers and a coastal city is not mixed up with the mountains behind it. ' +
+              'The squares used average ' + Math.round(info.gridElevation) + ' m high, weighted.</li>' +
             '<li><b>Height correction:</b> ' + (dz == null ? 'none (no town elevation).' :
-              'the town is ' + Math.abs(Math.round(dz)) + ' m ' + (dz >= 0 ? 'above' : 'below') + ' the grid average, so temperatures were ' +
+              'each square is corrected to the town\'s height. On average the town is ' + Math.abs(Math.round(dz)) + ' m ' + (dz >= 0 ? 'above' : 'below') + ' them, so temperatures were ' +
               (dz >= 0 ? 'lowered' : 'raised') + ' by ' + Math.abs(s.lapseRate * dz / 1000).toFixed(1) + ' °C and dew points by ' +
               Math.abs(s.dewLapseRate * dz / 1000).toFixed(1) + ' °C (' + s.lapseRate + ' and ' + s.dewLapseRate + ' °C per 1,000 m).') + '</li>' +
             '<li><b>Inside the home:</b> heated to at least ' + s.heatTo + ' °C; air conditioned to ' + s.coolTo + ' °C and at most ' +
