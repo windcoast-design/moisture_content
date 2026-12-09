@@ -25,6 +25,9 @@
   'use strict';
 
   // ---- Settings you can tune -------------------------------------------------
+  // Bump this whenever the page or the numbers change (also add a line to README.md).
+  var VERSION = { number: '1.5', date: '2026-12-09' };
+
   var SETTINGS = {
     // Places whose range we know works. Add more to sharpen the results.
     references: [
@@ -233,6 +236,7 @@
   }
 
   var api = {
+    VERSION: VERSION,
     SETTINGS: SETTINGS,
     satVapourPressure: satVapourPressure,
     emc: emc,

@@ -76,12 +76,14 @@
                 padding: 6px 10px; font-size: .85rem; box-shadow: 0 2px 8px rgba(0,0,0,.08); pointer-events: none; width: 210px; white-space: nowrap; }
   .sw { display: inline-block; width: 10px; height: 3px; margin-right: 6px; vertical-align: middle; }
   .sw.f { background: #257de0; } .sw.o { background: #f47230; }
+  .version { color: var(--muted); font-size: .8rem; margin: 0 0 6px; }
   .note { color: var(--muted); font-size: .85rem; margin-top: 24px; }
 </style>
 </head>
 <body>
 <main>
   <h1>Furniture Moisture Content Lookup</h1>
+  <p class="version" id="version"></p>
   <p class="sub">Start typing the town the furniture is going to, pick it from the list, and get the moisture content range it should be built to.</p>
 
   <form id="f" autocomplete="off">
@@ -104,7 +106,7 @@
   <div id="status" role="status"></div>
   <div id="out"></div>
 
-  <p class="note">
+  <p class="note"><span id="version-foot"></span><br>
     Worked out from 20 years of local temperature and humidity (corrected to the town's elevation),
     converted to the conditions inside a heated or air-conditioned home, then to wood moisture content
     using the USDA Wood Handbook equation. The range is set by the driest 3 months, when furniture cracks,
@@ -145,6 +147,12 @@
   };
 
   var $ = function (id) { return document.getElementById(id); };
+  (function () {
+    var d = new Date(EMC.VERSION.date + 'T12:00:00');
+    var when = d.toLocaleDateString('en-CA', { year: 'numeric', month: 'long', day: 'numeric' });
+    $('version').textContent = 'Version ' + EMC.VERSION.number + ' · updated ' + when;
+    $('version-foot').textContent = 'Version ' + EMC.VERSION.number + ' (' + EMC.VERSION.date + ').';
+  })();
   function norm(s) {
     return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
       .replace(/[.'’]/g, '').replace(/-/g, ' ')
