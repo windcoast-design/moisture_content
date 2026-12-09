@@ -15,7 +15,7 @@
   main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
   h1 { font-size: 1.6rem; margin: 0 0 4px; }
   .sub { color: var(--muted); margin: 0 0 24px; }
-  form { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px;
+  #f { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px;
          display: grid; grid-template-columns: 1.5fr 1fr 1fr auto; gap: 12px; align-items: end; }
   label { display: block; font-size: .85rem; font-weight: 600; margin-bottom: 4px; }
   input { width: 100%; padding: 10px 12px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
@@ -23,7 +23,7 @@
   button { padding: 10px 18px; font: inherit; font-weight: 600; border: 0; border-radius: 6px;
            background: var(--accent); color: var(--accent-ink); cursor: pointer; }
   button:disabled { opacity: .6; cursor: wait; }
-  @media (max-width: 640px) { form { grid-template-columns: 1fr; } }
+  @media (max-width: 640px) { #f { grid-template-columns: 1fr; } }
   .town { position: relative; }
   input::placeholder { color: #a8b3b6; font-style: italic; }
   .suggest { position: absolute; z-index: 10; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px 0;
@@ -76,6 +76,22 @@
                 padding: 6px 10px; font-size: .85rem; box-shadow: 0 2px 8px rgba(0,0,0,.08); pointer-events: none; width: 210px; white-space: nowrap; }
   .sw { display: inline-block; width: 10px; height: 3px; margin-right: 6px; vertical-align: middle; }
   .sw.f { background: #257de0; } .sw.o { background: #f47230; }
+  .report-btn { background: transparent; color: var(--accent); border: 1px solid var(--accent); font-weight: 600;
+                padding: 7px 14px; font-size: .9rem; }
+  .report-row { margin-top: 16px; display: flex; justify-content: flex-end; }
+  dialog.report { border: 1px solid var(--line); border-radius: 12px; padding: 22px; width: min(560px, 94vw);
+                  box-shadow: 0 12px 40px rgba(0,0,0,.2); }
+  dialog.report::backdrop { background: rgba(20,30,33,.35); }
+  dialog.report h2 { margin: 0 0 4px; font-size: 1.2rem; }
+  dialog.report .field { margin-top: 14px; }
+  dialog.report select, dialog.report textarea { width: 100%; padding: 9px 11px; font: inherit;
+                  border: 1px solid var(--line); border-radius: 6px; }
+  dialog.report textarea { min-height: 110px; resize: vertical; }
+  dialog.report .about { background: var(--bg); border-radius: 6px; padding: 8px 11px; font-size: .85rem;
+                  color: var(--muted); white-space: pre-line; margin-top: 14px; }
+  dialog.report .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; flex-wrap: wrap; }
+  dialog.report .secondary { background: #eef3f1; color: var(--ink); }
+  dialog.report .done { color: var(--accent); font-size: .9rem; margin-top: 10px; min-height: 1.2em; text-align: right; }
   .version { color: var(--muted); font-size: .8rem; margin: 0 0 6px; }
   .note { color: var(--muted); font-size: .85rem; margin-top: 24px; }
 </style>
@@ -106,6 +122,34 @@
   <div id="status" role="status"></div>
   <div id="out"></div>
 
+  <dialog class="report" id="report" aria-labelledby="report-title">
+    <form method="dialog" id="report-form">
+      <h2 id="report-title">Report a problem</h2>
+      <div class="meta">Tell us what looks wrong. The page adds the details below automatically.</div>
+      <div class="field"><label for="r-kind">What's wrong?</label>
+        <select id="r-kind">
+          <option>The range looks wrong for this place</option>
+          <option>The town is missing or in the wrong place</option>
+          <option>The page isn't working</option>
+          <option>Something else</option>
+        </select></div>
+      <div class="field"><label for="r-expected">Range you expected <span class="meta">(if you know it)</span></label>
+        <input id="r-expected" placeholder="e.g. 8–11 %"></div>
+      <div class="field"><label for="r-text">Describe it</label>
+        <textarea id="r-text" placeholder="What did you see, and what did you expect? e.g. We've shipped tables here at 10–13 % for years with no problems."></textarea></div>
+      <div class="field"><label for="r-name">Your name <span class="meta">(optional)</span></label>
+        <input id="r-name"></div>
+      <div class="about" id="r-about"></div>
+      <div class="actions">
+        <button type="button" class="secondary" id="r-cancel">Cancel</button>
+        <button type="button" class="secondary" id="r-copy">Copy report</button>
+        <button type="button" id="r-email">Send by email</button>
+      </div>
+      <div class="done" id="r-done" role="status"></div>
+    </form>
+  </dialog>
+
+  <p class="report-row" style="justify-content:flex-start"><button type="button" class="report-btn" id="report-general">Report a problem</button></p>
   <p class="note"><span id="version-foot"></span><br>
     Worked out from 20 years of local temperature and humidity (corrected to the town's elevation),
     converted to the conditions inside a heated or air-conditioned home, then to wood moisture content
@@ -427,7 +471,10 @@
             '<li><b>Not included:</b> humidifiers, dehumidifiers, wood stoves, homes left unheated, or waterfront microclimates. These can move wood 2–4 points either way.</li>' +
           '</ul>' +
         '</details>' +
+        '<div class="report-row"><button type="button" class="report-btn" id="report-result">Report a problem with this result</button></div>' +
       '</div>';
+    lastResult = { place: p, range: r, info: info, flags: flags };
+    $('report-result').onclick = function () { openReport(lastResult); };
     wireChart();
   }
 
@@ -487,6 +534,71 @@
     });
     box.addEventListener('mouseleave', function () { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
   }
+
+  // ---- Report a problem -----------------------------------------------------
+  var lastResult = null;
+  function reportDetails(res) {
+    var lines = ['Page version: ' + EMC.VERSION.number + ' (' + EMC.VERSION.date + ')',
+                 'Reported: ' + new Date().toLocaleString('en-CA')];
+    lines.push('Typed: town "' + $('city').value + '", province/state "' + $('region').value + '", country "' + $('country').value + '"');
+    if (res) {
+      var p = res.place;
+      lines.push('Place: ' + placeLabel(p) + ' (' + p.latitude.toFixed(3) + ', ' + p.longitude.toFixed(3) +
+                 ', ' + (p.elevation != null ? Math.round(p.elevation) + ' m' : 'elevation unknown') + ')');
+      lines.push('Result: ' + res.range.low + '–' + res.range.high + ' % (centre ' + res.range.centre.toFixed(1) +
+                 ', dry season ' + res.info.model.drySeasonEMC.toFixed(1) + ' % raw)');
+      if (res.flags.length) lines.push('Warnings shown: ' + res.flags.join(' / '));
+    } else if ($('status').textContent) {
+      lines.push('Message on page: ' + $('status').textContent);
+    }
+    lines.push('Browser: ' + navigator.userAgent);
+    return lines.join('\n');
+  }
+  var reportFor = null;
+  function openReport(res) {
+    reportFor = res;
+    $('r-kind').selectedIndex = res ? 0 : 3;
+    $('r-done').textContent = '';
+    $('r-about').textContent = 'Included automatically:\n' + reportDetails(res);
+    $('report').showModal();
+    $('r-text').focus();
+  }
+  function reportBody() {
+    var parts = ['Problem: ' + $('r-kind').value];
+    if ($('r-expected').value.trim()) parts.push('Expected range: ' + $('r-expected').value.trim());
+    parts.push('', 'Description:', $('r-text').value.trim() || '(none)');
+    if ($('r-name').value.trim()) parts.push('', 'From: ' + $('r-name').value.trim());
+    parts.push('', '--- Details ---', reportDetails(reportFor));
+    return parts.join('\n');
+  }
+  function reportSubject() {
+    var where = reportFor ? reportFor.place.name + ', ' + reportFor.place.region : 'page';
+    return 'Moisture lookup problem: ' + where + ' (v' + EMC.VERSION.number + ')';
+  }
+  $('report-general').onclick = function () { openReport(lastResult && $('out').querySelector('.big') ? lastResult : null); };
+  $('r-cancel').onclick = function () { $('report').close(); };
+  $('r-text').addEventListener('input', function () { $('r-done').textContent = ''; });
+  $('r-email').onclick = function () {
+    if (!$('r-text').value.trim()) { $('r-done').textContent = 'Please describe the problem first.'; $('r-text').focus(); return; }
+    var body = reportBody();
+    if (body.length > 1800) body = body.slice(0, 1800) + '\n…(shortened; use Copy report for the full text)';
+    location.href = 'mailto:' + encodeURIComponent(EMC.REPORT_EMAIL) + '?subject=' + encodeURIComponent(reportSubject()) +
+      '&body=' + encodeURIComponent(body);
+    $('r-done').textContent = 'Your email program should open with the report filled in. Press Send there.' +
+      (EMC.REPORT_EMAIL ? '' : ' Add the address it should go to.');
+  };
+  $('r-copy').onclick = function () {
+    if (!$('r-text').value.trim()) { $('r-done').textContent = 'Please describe the problem first.'; $('r-text').focus(); return; }
+    var text = reportSubject() + '\n\n' + reportBody();
+    var done = function () { $('r-done').textContent = 'Copied. Paste it into an email, Teams or a message.'; };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
+    function fallback() {
+      var t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
+      try { document.execCommand('copy'); done(); } catch (e) { $('r-done').textContent = 'Could not copy. Select the text and copy it by hand.'; }
+      t.remove();
+    }
+  };
 
   function showChoices(list) {
     setStatus('More than one place matches. Pick one:');

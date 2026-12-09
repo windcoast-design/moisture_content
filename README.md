@@ -52,6 +52,7 @@ The version number shows under the page title. Bump `VERSION` in `emc.js` with e
 
 | Version | Date | Change |
 |---|---|---|
+| 1.6 | 2026-12-09 | "Report a problem" button: describe the issue, page fills in the place, result and version, then opens email or copies the report |
 | 1.5 | 2026-12-09 | Blend the 3 × 3 NASA grid squares around each town so neighbouring towns agree; Lower Mainland (Vancouver) added as a 10–13 % reference; version number shown on the page |
 | 1.4 | 2026-12-08 | Type-ahead town search that fills in province and country |
 | 1.3 | 2026-12-08 | Suggest matching towns elsewhere when the country or province is wrong |
