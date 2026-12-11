@@ -582,7 +582,7 @@
     if (!$('r-text').value.trim()) { $('r-done').textContent = 'Please describe the problem first.'; $('r-text').focus(); return; }
     var body = reportBody();
     if (body.length > 1800) body = body.slice(0, 1800) + '\n…(shortened; use Copy report for the full text)';
-    location.href = 'mailto:' + encodeURIComponent(EMC.REPORT_EMAIL) + '?subject=' + encodeURIComponent(reportSubject()) +
+    location.href = 'mailto:' + EMC.REPORT_EMAIL.replace(/[^\w.@+-]/g, '') + '?subject=' + encodeURIComponent(reportSubject()) +
       '&body=' + encodeURIComponent(body);
     $('r-done').textContent = 'Your email program should open with the report filled in. Press Send there.' +
       (EMC.REPORT_EMAIL ? '' : ' Add the address it should go to.');

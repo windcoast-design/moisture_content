@@ -26,10 +26,10 @@
 
   // ---- Settings you can tune -------------------------------------------------
   // Bump this whenever the page or the numbers change (also add a line to README.md).
-  var VERSION = { number: '1.6', date: '2026-12-09' };
+  var VERSION = { number: '1.7', date: '2026-12-11' };
 
   // Where "Report a problem" emails go. Leave '' to let staff type the address.
-  var REPORT_EMAIL = '';
+  var REPORT_EMAIL = 'jakeh@liveedgedesign.com';
 
   var SETTINGS = {
     // Places whose range we know works. Add more to sharpen the results.
